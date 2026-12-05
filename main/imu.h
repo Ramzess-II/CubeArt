@@ -1,0 +1,22 @@
+#pragma once
+#include <stdint.h>
+#include "cube_math.h"
+#include "settings.h"
+
+struct ImuSample {
+    Quat q;             // ориентация из DMP
+    float lin_acc_g;    // модуль линейного ускорения (без гравитации), g
+};
+
+// Шина I2C и проверка связи с MPU6050
+bool imu_hw_init();
+// Запуск DMP с заданными офсетами (DMP сбрасывает датчик, поэтому офсеты ставятся после)
+bool imu_dmp_start(const ImuOffsets &offsets);
+// true, если пришёл новый пакет
+bool imu_read(ImuSample *out);
+
+// --- Для калибровки (DMP выключен) ---
+void imu_prepare_raw();                     // ±250°/с, ±2g, ФНЧ 42 Гц
+void imu_read_raw(int16_t accel[3], int16_t gyro[3]);
+void imu_get_offsets(ImuOffsets *out);
+void imu_set_offsets(const ImuOffsets &offsets);

@@ -1,0 +1,7 @@
+# Минимальная конфигурация проекта (ESP-IDF 5.5).
+# sdkconfig генерируется из этого файла автоматически и в git не хранится.
+CONFIG_IDF_TARGET="esp32c3"
+CONFIG_ESPTOOLPY_FLASHSIZE_2MB=y
+
+# Релизная оптимизация вместо отладочной -Og
+CONFIG_COMPILER_OPTIMIZATION_PERF=y

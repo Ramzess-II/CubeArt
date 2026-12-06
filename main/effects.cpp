@@ -18,64 +18,29 @@ const Color PALETTE[FACES_COUNT] = {
 namespace {
 
 // ---------------------------------------------------------------- Рубик -----
-void cycle_4_pixels(int i1, int i2, int i3, int i4) {
-    Color temp = target_leds[i4];
-    target_leds[i4] = target_leds[i3];
-    target_leds[i3] = target_leds[i2];
-    target_leds[i2] = target_leds[i1];
-    target_leds[i1] = temp;
-}
-
-void rotate_face_itself(int face) {
-    int s = face * LEDS_PER_FACE;
-    cycle_4_pixels(s + 0, s + 2, s + 8, s + 6);
-    cycle_4_pixels(s + 1, s + 5, s + 7, s + 3);
-}
-
-void rubik_step() {
-    const int U = 0 * 9, D = 1 * 9, F = 2 * 9, B = 3 * 9, R = 4 * 9, L = 5 * 9;
-    switch (esp_random() % 4) {
-    case 0:
-        rotate_face_itself(4);
-        cycle_4_pixels(F + 2, U + 2, B + 6, D + 2);
-        cycle_4_pixels(F + 5, U + 5, B + 3, D + 5);
-        cycle_4_pixels(F + 8, U + 8, B + 0, D + 8);
-        break;
-    case 1:
-        rotate_face_itself(5);
-        cycle_4_pixels(F + 0, D + 0, B + 8, U + 0);
-        cycle_4_pixels(F + 3, D + 3, B + 5, U + 3);
-        cycle_4_pixels(F + 6, D + 6, B + 2, U + 6);
-        break;
-    case 2:
-        rotate_face_itself(0);
-        cycle_4_pixels(F + 0, L + 0, B + 0, R + 0);
-        cycle_4_pixels(F + 1, L + 1, B + 1, R + 1);
-        cycle_4_pixels(F + 2, L + 2, B + 2, R + 2);
-        break;
-    default:
-        rotate_face_itself(1);
-        cycle_4_pixels(F + 6, R + 6, B + 6, L + 6);
-        cycle_4_pixels(F + 7, R + 7, B + 7, L + 7);
-        cycle_4_pixels(F + 8, R + 8, B + 8, L + 8);
-        break;
+// Настоящий поворот слоя кубика Рубика: каждая наклейка слоя поворачивается
+// на 90° вокруг оси вместе со своим кубиком — по геометрии, а не по номерам.
+IVec rot90(IVec v, int axis, bool cw) {
+    switch (axis) {
+    case 0: return cw ? IVec{v.x, (int8_t)-v.z, v.y} : IVec{v.x, v.z, (int8_t)-v.y};
+    case 1: return cw ? IVec{v.z, v.y, (int8_t)-v.x} : IVec{(int8_t)-v.z, v.y, v.x};
+    default: return cw ? IVec{(int8_t)-v.y, v.x, v.z} : IVec{v.y, (int8_t)-v.x, v.z};
     }
 }
 
-// --------------------------------------------------------------- Матрица ----
-void matrix_step() {
-    for (int f = 0; f < FACES_COUNT; f++) {
-        int s = f * LEDS_PER_FACE;
-        for (int col = 0; col < 3; col++) {
-            target_leds[s + col + 6] = target_leds[s + col + 3];
-            target_leds[s + col + 3] = target_leds[s + col];
-            if ((esp_random() % 100) < 40) {
-                float level = ((esp_random() % 200) + 55) / 255.0f;   // как раньше, но с учётом гаммы
-                target_leds[s + col] = {0, gamma_encode(level), 0};
-            } else {
-                target_leds[s + col] = BLACK;
-            }
-        }
+void rubik_step() {
+    int axis = esp_random() % 3;
+    int layer = (int)(esp_random() % 3) - 1;
+    bool cw = esp_random() & 1;
+    Color old[TOTAL_LEDS];
+    memcpy(old, target_leds, sizeof(old));
+    for (int p = 0; p < TOTAL_LEDS; p++) {
+        Sticker s = pixel_sticker(p);
+        int c = axis == 0 ? s.cell.x : (axis == 1 ? s.cell.y : s.cell.z);
+        if (c != layer) continue;
+        Sticker r = {rot90(s.cell, axis, cw), rot90(s.n, axis, cw)};
+        int q = sticker_pixel(r);
+        if (q >= 0) target_leds[q] = old[p];
     }
 }
 
@@ -102,36 +67,80 @@ Color scale_color(Color c, float k) { return {(uint8_t)(c.r * k), (uint8_t)(c.g 
 } // namespace
 
 // ------------------------------------------------------------------ Огонь ----
-// Жар рождается в самом низу и поднимается вверх, остывая по пути: языки пламени
-// бегут снизу вверх, нижний ряд тоже мерцает. Пламя горит вверх, как бы куб ни лежал.
-void IdleEffects::fire_step(Vec3 up) {
-    float next[TOTAL_LEDS];
-    for (int p = 0; p < TOTAL_LEDS; p++) {
-        float h = vec_dot(pixel_position(p), up);
-        int nb[8];
-        int n = pixel_neighbors(p, nb);
-        float sum = 0;
-        int below = 0;
-        for (int k = 0; k < n; k++) {
-            if (vec_dot(pixel_position(nb[k]), up) < h - 0.3f) { sum += heat_[nb[k]]; below++; }
+// Языки пламени: высота огня по кругу (вокруг вертикали) — сумма волн, бегущих
+// с разной скоростью, поэтому языки растут, опадают и переползают по граням.
+// Снизу вверх убегают выбросы жара, изредка взлетает искра. Горит вверх,
+// как бы куб ни лежал. Подобрано в симуляторе tools/effect_sim.py.
+namespace {
+
+Color fire_palette(float t) {
+    t = clamp01(t);
+    float g = clamp01(t * 2.2f - 0.75f);
+    return {(uint8_t)(255 * clamp01(t * 2.4f)), (uint8_t)(235 * powf(g, 1.3f)),
+            (uint8_t)(120 * clamp01(t * 3.0f - 2.3f))};
+}
+
+float angle_diff(float a, float b) {
+    float d = a - b;
+    while (d > (float)M_PI) d -= 2.0f * (float)M_PI;
+    while (d < -(float)M_PI) d += 2.0f * (float)M_PI;
+    return d;
+}
+
+} // namespace
+
+void IdleEffects::fire_step(uint32_t now_ms, Vec3 up) {
+    const float dt = 0.03f;
+    float t = (now_ms % 600000) / 1000.0f;
+    Vec3 e1, e2;
+    vec_basis(up, &e1, &e2);
+
+    if (frand() < 4.0f * dt) {
+        for (auto &p : puffs_) {
+            if (p.alive) continue;
+            p = {frand() * 6.2832f - 3.1416f, 0.0f, 2.2f + 1.2f * frand(), 0.5f + 0.4f * frand(), true};
+            break;
         }
-        float src;
-        if (below == 0) {
-            // самый низ: очаг то вспыхивает, то проседает
-            src = frand() < 0.25f ? 0.25f + 0.3f * frand() : 0.6f + 0.4f * frand();
-        } else {
-            src = sum / below * (0.45f + 0.40f * frand());   // остывает по пути вверх
-        }
-        next[p] = heat_[p] * 0.25f + src * 0.75f;
     }
+    if (frand() < 0.5f * dt) {
+        for (auto &s : sparks_) {
+            if (s.alive) continue;
+            s = {frand() * 6.2832f - 3.1416f, 1.0f, 1.8f + 0.8f * frand(), 1.0f, true};
+            break;
+        }
+    }
+    for (auto &p : puffs_) if (p.alive && (p.z += p.speed * dt) > 4.2f) p.alive = false;
+    for (auto &s : sparks_) if (s.alive && (s.z += s.speed * dt) > 4.0f) s.alive = false;
+
     for (int p = 0; p < TOTAL_LEDS; p++) {
-        heat_[p] = next[p];
-        float t = heat_[p];
-        target_leds[p] = {
-            (uint8_t)(255 * clamp01(t * 2.0f)),
-            (uint8_t)(170 * clamp01(t * 2.6f - 0.8f)),
-            (uint8_t)(60 * clamp01(t * 3.0f - 2.2f)),
-        };
+        Vec3 pos = pixel_position(p);
+        float h = vec_dot(pos, up);
+        float x = vec_dot(pos, e1), y = vec_dot(pos, e2);
+        float phi = atan2f(y, x);
+        float z = h + 1.5f;                                 // 0 у пола … 3 на крышке
+        if (h > 1.4f) z = 3.0f + (1.45f - sqrtf(x * x + y * y)) * 0.55f;   // центр крышки дальше от огня
+
+        float flame = 1.55f + 0.45f * sinf(2 * phi + 1.7f * t) + 0.35f * sinf(3 * phi - 2.6f * t + 1)
+                    + 0.25f * sinf(5 * phi + 4.3f * t + 2) + 0.15f * sinf(7 * t + phi);
+        float heat = powf(clamp01(0.92f - z / fmaxf(flame, 0.4f)), 0.9f);
+        heat *= 0.78f + 0.22f * sinf(9 * t + p * 1.7f) * sinf(5.3f * t + p * 0.9f);   // мерцание
+        for (const auto &pf : puffs_) {
+            if (!pf.alive) continue;
+            float d = angle_diff(phi, pf.phi) / 0.5f, dz = (z - pf.z) / 0.6f;
+            float e = d * d + dz * dz;
+            if (e < 9) heat += pf.power * expf(-e) * clamp01(1.25f - pf.z / 3.6f);
+        }
+        Color c = fire_palette(heat);
+        for (const auto &s : sparks_) {
+            if (!s.alive) continue;
+            float d = angle_diff(phi, s.phi) / 0.35f, dz = (z - s.z) / 0.35f;
+            float e = d * d + dz * dz;
+            if (e > 9) continue;
+            float g = expf(-e);
+            c = {(uint8_t)fminf(255, c.r + 255 * g), (uint8_t)fminf(255, c.g + 230 * g),
+                 (uint8_t)fminf(255, c.b + 90 * g)};
+        }
+        target_leds[p] = c;
     }
 }
 
@@ -187,8 +196,10 @@ void IdleEffects::life_step() {
 // ----------------------------------------------------------------- Дождь ----
 // Капли появляются на самом верху и не спеша стекают вниз по настоящей гравитации,
 // через рёбра. Голова капли — самая яркая, хвост тянется выше неё и гаснет.
-void IdleEffects::rain_step(Vec3 up) {
-    for (int i = 0; i < TOTAL_LEDS; i++) target_leds[i] = scale_color(target_leds[i], 0.72f);
+// Капли бегут вниз по поверхности, как бы куб ни лежал. Общий код для дождя и «Матрицы».
+// straight — падать строго вниз (без бокового разброса), trail — цвет следа за головой.
+void IdleEffects::falling_step(Vec3 up, Color head, Color trail, float fade, float spawn, bool straight) {
+    for (int i = 0; i < TOTAL_LEDS; i++) target_leds[i] = scale_color(target_leds[i], fade);
 
     float top = -10;
     for (int p = 0; p < TOTAL_LEDS; p++) top = fmaxf(top, vec_dot(pixel_position(p), up));
@@ -196,27 +207,37 @@ void IdleEffects::rain_step(Vec3 up) {
     for (int i = 0; i < MAX_DROPS; i++) {
         int p = drops_[i];
         if (p < 0) {
-            if (frand() < 0.12f) {            // новая капля в одной из самых верхних точек
+            if (frand() < spawn) {            // новая капля в одной из самых верхних точек
                 for (int tries = 0; tries < 20; tries++) {
                     int c = esp_random() % TOTAL_LEDS;
                     if (vec_dot(pixel_position(c), up) > top - 0.6f) { drops_[i] = c; break; }
                 }
-                if (drops_[i] >= 0) target_leds[drops_[i]] = {40, 110, 255};
+                if (drops_[i] >= 0) target_leds[drops_[i]] = head;
             }
             continue;
         }
-        // шаг к самому низкому соседу (с небольшим случайным разбросом)
         int nb[8];
         int n = pixel_neighbors(p, nb);
-        float h = vec_dot(pixel_position(p), up);
+        Vec3 pp = pixel_position(p);
+        float h = vec_dot(pp, up);
         int next = -1;
-        float best_h = h - 0.3f;              // только вниз
+        float best = h - 0.3f;                // только вниз
         for (int k = 0; k < n; k++) {
-            float hk = vec_dot(pixel_position(nb[k]), up) + (frand() - 0.5f) * 0.2f;
-            if (hk < best_h) { best_h = hk; next = nb[k]; }
+            Vec3 q = pixel_position(nb[k]);
+            float hk = vec_dot(q, up);
+            if (hk >= h - 0.3f) continue;
+            if (straight) {                   // при равной высоте — тот, что прямо под нами
+                Vec3 d = {q.x - pp.x, q.y - pp.y, q.z - pp.z};
+                float dh = vec_dot(d, up);
+                hk += 0.15f * sqrtf(fmaxf(vec_dot(d, d) - dh * dh, 0));
+            } else {
+                hk += (frand() - 0.5f) * 0.2f;
+            }
+            if (hk < best) { best = hk; next = nb[k]; }
         }
+        target_leds[p] = trail;
         drops_[i] = next;                     // дно — капля просто исчезает
-        if (next >= 0) target_leds[next] = {40, 110, 255};
+        if (next >= 0) target_leds[next] = head;
     }
 }
 
@@ -256,28 +277,55 @@ void IdleEffects::aurora_step(uint32_t now_ms, Vec3 up) {
 
 // -------------------------------------------------------- Звёздное небо -----
 // Тёмно-синее небо, мерцающие звёзды и изредка падающая звезда через грани
+// Звёздное небо как в сережках TetrisEarrings: чёрное небо, звёзды зажигаются
+// редко, быстро разгораются и медленно гаснут. Оттенки — малиновый, синий,
+// фиолетовый, без зелёного. Яркость задаётся в сырых единицах ленты (как там),
+// поэтому у заставки своя общая яркость 255 — см. brightness().
+static constexpr uint8_t STAR_RISING = 0x80, STAR_COLOR = 0x07;
+
+static Color star_raw(uint8_t hue, int b) {
+    // сырое значение ленты -> target_leds (в гамме), чтобы на выходе получилось ровно b
+    auto enc = [](int v) { return gamma_encode(v / 255.0f); };
+    if (hue == 1) return {enc(b), 0, enc(b / 6)};          // малиновый
+    if (hue == 2) return {enc(b / 6), 0, enc(b)};          // синий
+    return {enc(b / 2), 0, enc(b)};                        // фиолетовый
+}
+
 void IdleEffects::stars_step() {
     for (int p = 0; p < TOTAL_LEDS; p++) {
-        if (frand() < 0.02f) star_target_[p] = frand() < 0.3f ? 0.4f + 0.6f * frand() : 0.0f;
-        star_[p] += (star_target_[p] - star_[p]) * 0.08f;
-        // Фиолетовое небо и фиолетовые звёзды. Фон заметно ярче, чем кажется:
-        // после гаммы и на яркости заставки тёмные значения иначе гаснут в ноль.
-        float k = star_[p];
-        target_leds[p] = {(uint8_t)(55 + 145 * k), (uint8_t)(70 * k), (uint8_t)(105 + 150 * k)};
+        uint8_t s = star_state_[p];
+        if (s == 0) {
+            if (esp_random() % 1000 < 3) {                 // 0.3% на пиксель за шаг
+                star_state_[p] = (1 + esp_random() % 3) | STAR_RISING;
+                star_bright_[p] = 0;
+            }
+        } else if (s & STAR_RISING) {                      // быстро разгорается
+            star_bright_[p] += 8;
+            if (star_bright_[p] >= 72 || (star_bright_[p] >= 40 && esp_random() % 3 == 0))
+                star_state_[p] = s & STAR_COLOR;
+        } else {                                           // медленно гаснет
+            uint8_t v = star_bright_[p];
+            v -= v / 12 + 1;
+            if (v < 2) star_bright_[p] = star_state_[p] = 0;
+            else star_bright_[p] = v;
+        }
+        uint8_t hue = star_state_[p] & STAR_COLOR;
+        target_leds[p] = hue ? star_raw(hue, star_bright_[p]) : BLACK;
     }
-    if (meteor_left_ <= 0 && frand() < 0.004f) {
+    // Изредка — падающая звезда: фиолетовая голова с хвостом
+    if (meteor_left_ <= 0 && frand() < 0.002f) {
         meteor_ = pixel_sticker(esp_random() % TOTAL_LEDS);
         const IVec all[6] = {{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
         do { meteor_dir_ = all[esp_random() % 6]; } while (meteor_dir_ == meteor_.n || meteor_dir_ == -meteor_.n);
         meteor_left_ = 7;
     }
-    if (meteor_left_ > 0) {
+    if (meteor_left_ > 0 && ++meteor_tick_ % 2 == 0) {     // шаг метеора — раз в 80 мс
         Sticker trail = meteor_;
         sticker_step(&meteor_, &meteor_dir_);
         meteor_left_--;
         int head = sticker_pixel(meteor_), tail = sticker_pixel(trail);
-        if (tail >= 0) target_leds[tail] = {170, 40, 255};
-        if (head >= 0) target_leds[head] = {240, 170, 255};
+        if (tail >= 0) { star_state_[tail] = 3; star_bright_[tail] = 40; }   // хвост догорает сам
+        if (head >= 0) target_leds[head] = star_raw(3, 110);
     }
 }
 
@@ -294,9 +342,12 @@ void IdleEffects::start(IdleEffect effect, uint32_t now_ms, bool fresh) {
     last_step_ms_ = now_ms;
     breath_cycle_ = now_ms / BREATH_PERIOD_MS;
     breath_hue_ = esp_random() % 360;
-    if (effect == IDLE_FIRE) memset(heat_, 0, sizeof(heat_));
+    if (effect == IDLE_FIRE) {
+        for (auto &p : puffs_) p.alive = false;
+        for (auto &sp : sparks_) sp.alive = false;
+    }
     if (effect == IDLE_LIFE) life_seed();
-    if (effect == IDLE_RAIN) for (auto &d : drops_) d = -1;
+    if (effect == IDLE_RAIN || effect == IDLE_MATRIX) for (auto &d : drops_) d = -1;
     if (effect == IDLE_FIREFLIES) {
         for (int i = 0; i < FIREFLIES; i++) {
             fly_pos_[i] = pixel_sticker(esp_random() % TOTAL_LEDS);
@@ -307,7 +358,7 @@ void IdleEffects::start(IdleEffect effect, uint32_t now_ms, bool fresh) {
         }
     }
     if (effect == IDLE_STARS) {
-        for (int p = 0; p < TOTAL_LEDS; p++) star_[p] = star_target_[p] = 0;
+        for (int p = 0; p < TOTAL_LEDS; p++) star_bright_[p] = star_state_[p] = 0;
         meteor_left_ = 0;
     }
     if (effect == IDLE_RAIN || effect == IDLE_FIREFLIES) fill_all_faces(BLACK);
@@ -326,13 +377,16 @@ void IdleEffects::step(uint32_t now_ms, Vec3 up) {
         if (elapsed > SCRAMBLE_SPEED_MS) { rubik_step(); last_step_ms_ = now_ms; }
         break;
     case IDLE_MATRIX:
-        if (elapsed > MATRIX_SPEED_MS) { matrix_step(); last_step_ms_ = now_ms; }
+        if (elapsed > MATRIX_SPEED_MS) {
+            falling_step(up, {170, 255, 170}, {0, 255, 40}, 0.80f, 0.25f, true);
+            last_step_ms_ = now_ms;
+        }
         break;
     case IDLE_SPARKLE:
         if (elapsed > SPARKLE_SPEED_MS) { sparkle_step(); last_step_ms_ = now_ms; }
         break;
     case IDLE_FIRE:
-        if (elapsed > 60) { fire_step(up); last_step_ms_ = now_ms; }
+        if (elapsed >= 30) { fire_step(now_ms, up); last_step_ms_ = now_ms; }
         break;
     case IDLE_RAINBOW:
         rainbow_step(now_ms, up);
@@ -341,7 +395,7 @@ void IdleEffects::step(uint32_t now_ms, Vec3 up) {
         if (elapsed > 450) { life_step(); last_step_ms_ = now_ms; }
         break;
     case IDLE_RAIN:
-        if (elapsed > 150) { rain_step(up); last_step_ms_ = now_ms; }
+        if (elapsed > 150) { falling_step(up, {40, 110, 255}, {40, 110, 255}, 0.72f, 0.12f, false); last_step_ms_ = now_ms; }
         break;
     case IDLE_FIREFLIES:
         if (elapsed > 120) { fireflies_step(); last_step_ms_ = now_ms; }
@@ -350,7 +404,7 @@ void IdleEffects::step(uint32_t now_ms, Vec3 up) {
         aurora_step(now_ms, up);
         break;
     case IDLE_STARS:
-        if (elapsed > 60) { stars_step(); last_step_ms_ = now_ms; }
+        if (elapsed >= 40) { stars_step(); last_step_ms_ = now_ms; }
         break;
     default: {
         // Дыхание: плавная волна (1 − cos) — без излома внизу; цвет меняется,
@@ -362,8 +416,12 @@ void IdleEffects::step(uint32_t now_ms, Vec3 up) {
         }
         float phase = (float)(now_ms % BREATH_PERIOD_MS) / BREATH_PERIOD_MS;
         float wave = 0.5f - 0.5f * cosf(phase * 2.0f * (float)M_PI);   // 0 → 1 → 0
-        float level = 0.03f + 0.97f * wave * wave * (3.0f - 2.0f * wave);  // мягче у краёв
-        fill_all_faces(hsv2rgb(breath_hue_, 100, (uint8_t)(level * 100)));
+        // Кривая в линейной яркости: в гамме нижняя треть волны проваливалась в ноль,
+        // и куб полторы секунды стоял чёрным. Теперь на выдохе он чуть тлеет.
+        float lin = 0.06f + 0.94f * wave * wave * (3.0f - 2.0f * wave);
+        Color full = hsv2rgb(breath_hue_, 100, 100);
+        float k = gamma_encode(lin) / 255.0f;
+        fill_all_faces({(uint8_t)(full.r * k), (uint8_t)(full.g * k), (uint8_t)(full.b * k)});
         break;
     }
     }
@@ -376,8 +434,10 @@ float IdleEffects::brightness() const {
     case IDLE_RAIN:
     case IDLE_FIREFLIES:
     case IDLE_AURORA:
-    case IDLE_STARS:
+    case IDLE_BREATH:
         return BRIGHT_IDLE_AMBIENT;
+    case IDLE_STARS:
+        return 255;     // звёзды сами задают сырую яркость ленты (до 72, как в сережках)
     default:
         return BRIGHT_IDLE;
     }

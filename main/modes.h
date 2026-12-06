@@ -162,6 +162,9 @@ public:
     void update(const Frame &f, RenderParams &out) override;
 
 private:
-    Vec3 surface_ = {0, 0, 1};  // нормаль поверхности воды
+    Vec3 surface_ = {0, 0, 1};  // нормаль поверхности воды (маятник)
     Vec3 vel_ = {0, 0, 0};
+    Vec3 prev_up_ = {0, 0, 1};
+    float energy_ = 0;          // волнение: от рывков растёт, само затухает
+    uint32_t last_ms_ = 0;
 };

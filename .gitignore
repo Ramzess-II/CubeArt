@@ -9,3 +9,6 @@ sdkconfig.old
 *.swp
 Thumbs.db
 .DS_Store
+sim_out/
+tools/cubesim/obj/
+tools/cubesim/*.exe

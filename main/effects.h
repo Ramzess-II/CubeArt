@@ -39,7 +39,11 @@ private:
     uint32_t last_step_ms_ = 0;
     uint32_t breath_cycle_ = 0;
     uint16_t breath_hue_ = 0;
-    float heat_[TOTAL_LEDS] = {};       // огонь
+    static constexpr int FIRE_PUFFS = 8;
+    static constexpr int FIRE_SPARKS = 3;
+    struct FirePuff { float phi, z, speed, power; bool alive; };
+    FirePuff puffs_[FIRE_PUFFS] = {};   // огонь: выбросы жара, бегущие вверх
+    FirePuff sparks_[FIRE_SPARKS] = {}; // искры
     uint8_t life_age_[TOTAL_LEDS] = {}; // «Жизнь»: 0 — мёртвая клетка, иначе возраст
     uint16_t life_generation_ = 0;
 
@@ -49,14 +53,15 @@ private:
     Sticker fly_pos_[FIREFLIES];        // светлячки
     IVec fly_dir_[FIREFLIES];
     float fly_phase_[FIREFLIES];
-    float star_[TOTAL_LEDS] = {};       // звёзды: текущая яркость
-    float star_target_[TOTAL_LEDS] = {};
+    uint8_t star_bright_[TOTAL_LEDS] = {};  // звёзды: яркость в сырых единицах ленты
+    uint8_t star_state_[TOTAL_LEDS] = {};   // 0 — пусто, 1..3 — оттенок, | 0x80 — разгорается
     Sticker meteor_;                    // падающая звезда
     IVec meteor_dir_;
     int meteor_left_ = 0;
+    uint8_t meteor_tick_ = 0;
 
-    void fire_step(Vec3 up);
-    void rain_step(Vec3 up);
+    void fire_step(uint32_t now_ms, Vec3 up);
+    void falling_step(Vec3 up, Color head, Color trail, float fade, float spawn, bool straight);
     void fireflies_step();
     void aurora_step(uint32_t now_ms, Vec3 up);
     void stars_step();

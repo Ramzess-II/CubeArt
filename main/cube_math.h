@@ -29,6 +29,18 @@ inline Vec3 vec_normalized(Vec3 v) {
     return m > 1e-6f ? Vec3{v.x / m, v.y / m, v.z / m} : Vec3{0, 0, 1};
 }
 
+inline Vec3 vec_cross(Vec3 a, Vec3 b) {
+    return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+}
+
+// Два горизонтальных орта e1, e2 для направления «вверх» up (единичного)
+inline void vec_basis(Vec3 up, Vec3 *e1, Vec3 *e2) {
+    Vec3 a = fabsf(up.x) < 0.9f ? Vec3{1, 0, 0} : Vec3{0, 1, 0};
+    float d = vec_dot(a, up);
+    *e1 = vec_normalized({a.x - up.x * d, a.y - up.y * d, a.z - up.z * d});
+    *e2 = vec_cross(up, *e1);
+}
+
 inline void quat_normalize(Quat *q) {
     float mag = sqrtf(quat_dot(*q, *q));
     if (mag == 0) return;

@@ -3,12 +3,6 @@
 #include <math.h>
 #include "esp_random.h"
 
-static Color scale_c(Color c, float k) {
-    if (k < 0) k = 0;
-    if (k > 1) k = 1;
-    return {(uint8_t)(c.r * k), (uint8_t)(c.g * k), (uint8_t)(c.b * k)};
-}
-
 // ================================================================== Лампа ====
 
 static const uint8_t LAMP_BRIGHT[FACES_COUNT] = LAMP_LEVELS;
@@ -103,34 +97,73 @@ void LevelMode::update(const Frame &f, RenderParams &out) {
 
 // =============================================================== Жидкость ====
 
-void LiquidMode::enter(const Frame &f) {
-    surface_ = f.up;
-    vel_ = {0, 0, 0};
+static float clamp01f(float v) { return v < 0 ? 0 : (v > 1 ? 1 : v); }
+
+static float smoothstepf(float a, float b, float x) {
+    float t = clamp01f((x - a) / (b - a));
+    return t * t * (3 - 2 * t);
 }
 
+void LiquidMode::enter(const Frame &f) {
+    surface_ = prev_up_ = f.up;
+    vel_ = {0, 0, 0};
+    energy_ = 0;
+    last_ms_ = f.now_ms;
+}
+
+// Нормаль поверхности — маятник (~1.1 Гц, затухает за 2–3 качания): вода отстаёт
+// от поворота и плещется. Рывки и повороты раскачивают «волнение» — волны по кромке
+// становятся выше, появляется пена. Край воды сглажен по глубине, поэтому пиксели
+// на границе не мигают. Подобрано в симуляторе tools/effect_sim.py.
 void LiquidMode::update(const Frame &f, RenderParams &out) {
     out.brightness = BRIGHT_ACTIVE;
     out.snap = false;
 
-    // Поверхность тянется к горизонту пружиной с затуханием; рывки её раскачивают
-    const float K = 0.06f, DAMP = 0.10f, KICK = 0.08f;
-    vel_.x += (f.up.x - surface_.x) * K - vel_.x * DAMP - f.lin_acc.x * KICK;
-    vel_.y += (f.up.y - surface_.y) * K - vel_.y * DAMP - f.lin_acc.y * KICK;
-    vel_.z += (f.up.z - surface_.z) * K - vel_.z * DAMP - f.lin_acc.z * KICK;
-    surface_ = vec_normalized({surface_.x + vel_.x, surface_.y + vel_.y, surface_.z + vel_.z});
+    float dt = (f.now_ms - last_ms_) / 1000.0f;
+    last_ms_ = f.now_ms;
+    if (dt <= 0 || dt > 0.05f) dt = 0.01f;
 
-    float t = f.now_ms / 1000.0f;
+    const float W = 2.0f * (float)M_PI * 1.1f, ZETA = 0.12f, MIN_COS = 0.57f;
+    Vec3 a = f.lin_acc;
+    float a_len = sqrtf(vec_dot(a, a));
+    if (a_len < 0.08f) a = {0, 0, 0}, a_len = 0;           // шум датчика не раскачивает воду
+    Vec3 target = vec_normalized({f.up.x - 0.6f * a.x, f.up.y - 0.6f * a.y, f.up.z - 0.6f * a.z});
+    vel_.x += ((target.x - surface_.x) * W * W - 2 * ZETA * W * vel_.x) * dt;
+    vel_.y += ((target.y - surface_.y) * W * W - 2 * ZETA * W * vel_.y) * dt;
+    vel_.z += ((target.z - surface_.z) * W * W - 2 * ZETA * W * vel_.z) * dt;
+    float vr = vec_dot(vel_, surface_);                     // движемся по сфере
+    vel_ = {vel_.x - surface_.x * vr, vel_.y - surface_.y * vr, vel_.z - surface_.z * vr};
+    surface_ = vec_normalized({surface_.x + vel_.x * dt, surface_.y + vel_.y * dt, surface_.z + vel_.z * dt});
+    float c = vec_dot(surface_, f.up);                      // не опрокидываемся дальше 55°
+    if (c < MIN_COS) {
+        Vec3 perp = vec_normalized({surface_.x - f.up.x * c, surface_.y - f.up.y * c, surface_.z - f.up.z * c});
+        float k = sqrtf(1 - MIN_COS * MIN_COS);
+        surface_ = {f.up.x * MIN_COS + perp.x * k, f.up.y * MIN_COS + perp.y * k, f.up.z * MIN_COS + perp.z * k};
+    }
+    Vec3 du = {f.up.x - prev_up_.x, f.up.y - prev_up_.y, f.up.z - prev_up_.z};
+    float turn = sqrtf(vec_dot(du, du)) / dt;
+    prev_up_ = f.up;
+    float speed = sqrtf(vec_dot(vel_, vel_));
+    float decay = powf(0.985f, dt * 100);
+    energy_ = fminf(1.0f, energy_ * decay + (0.04f * speed + 0.02f * a_len + 0.002f * turn) * dt * 100);
+
+    float t = (f.now_ms % 600000) / 1000.0f;
+    Vec3 e1, e2;
+    vec_basis(surface_, &e1, &e2);
+    float amp = 0.07f + 0.45f * energy_;
     for (int p = 0; p < TOTAL_LEDS; p++) {
         Vec3 pos = pixel_position(p);
-        float wave = 0.08f * sinf(t * 3.0f + pos.x * 2.1f + pos.y * 1.3f + pos.z * 0.7f);
-        float depth = -(vec_dot(pos, surface_) + wave);     // > 0 — под водой
-        if (depth < 0) {
-            target_leds[p] = BLACK;
-        } else if (depth < 0.45f) {
-            target_leds[p] = {40, 190, 255};                // поверхность
-        } else {
-            float k = 1.0f - fminf((depth - 0.45f) / 1.5f, 0.6f);
-            target_leds[p] = scale_c({0, 50, 255}, k);
-        }
+        float phi = atan2f(vec_dot(pos, e2), vec_dot(pos, e1));
+        // волны бегут по кругу вдоль кромки — соседние пиксели движутся согласованно
+        float wave = amp * (0.7f * sinf(2 * phi - 1.6f * t) + 0.3f * sinf(3 * phi + 2.3f * t + 1));
+        float depth = -vec_dot(pos, surface_) - wave;       // > 0 — под водой
+        float cover = smoothstepf(-0.35f, 0.35f, depth);
+        float surf = expf(-(depth / 0.45f) * (depth / 0.45f));    // светлая кромка
+        float deep = clamp01f(depth / 2.2f);
+        float foam = energy_ * clamp01f(1 - fabsf(depth) / 0.35f) * (0.5f + 0.5f * sinf(9 * t + p * 2.3f));
+        float r = 70 * surf * cover + 190 * foam;
+        float g = (120 - 85 * deep + 110 * surf) * cover + 230 * foam;
+        float b = (255 - 90 * deep) * cover + 255 * foam;
+        target_leds[p] = {(uint8_t)fminf(r, 255), (uint8_t)fminf(g, 255), (uint8_t)fminf(b, 255)};
     }
 }

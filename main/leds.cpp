@@ -31,12 +31,31 @@ inline uint8_t to_u8(float v) {
     return (uint8_t)(v + 0.5f);
 }
 
+ColorF dither_err[TOTAL_LEDS];     // накопленная дробная часть (временной дизеринг)
+
+// На яркости заставок (10–25) у диода всего 10–25 ступенек: плавные затухания
+// идут рывками, тёмные оттенки уезжают в другой цвет, а тусклое просто гаснет.
+// Дробную часть копим и отдаём в следующих кадрах: глаз усредняет 3 и 4 в 3.5.
+// Ниже одной ступеньки не дизерим — мигание 0/1 на 30–50 Гц уже заметно.
+inline uint8_t dithered(float v, float *err) {
+    if (v < 1.0f) {
+        *err = 0;
+        return v >= 0.5f ? 1 : 0;
+    }
+    v += *err;
+    uint8_t out = to_u8(v);
+    *err = v - out;
+    if (*err > 0.5f) *err = 0.5f;
+    if (*err < -0.5f) *err = -0.5f;
+    return out;
+}
+
 void push_to_strip(float brightness) {
     for (int i = 0; i < TOTAL_LEDS; i++) {
         led_strip_set_pixel(strip, i,
-                            to_u8(current_leds[i].r * brightness),
-                            to_u8(current_leds[i].g * brightness),
-                            to_u8(current_leds[i].b * brightness));
+                            dithered(current_leds[i].r * brightness, &dither_err[i].r),
+                            dithered(current_leds[i].g * brightness, &dither_err[i].g),
+                            dithered(current_leds[i].b * brightness, &dither_err[i].b));
     }
     led_strip_refresh(strip);
 }

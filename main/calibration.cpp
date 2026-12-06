@@ -44,6 +44,7 @@ static void wait_until_still() {
     Range r;
     r.reset();
     uint32_t window_start = now_ms();
+    uint32_t last_log = 0;
     while (true) {
         power_poll_button();
 
@@ -51,6 +52,12 @@ static void wait_until_still() {
         imu_read_raw(a, g);
         r.add(a, g);
         if (!r.still()) {
+            if (now_ms() - last_log > 2000) {
+                last_log = now_ms();
+                ESP_LOGW(TAG, "жду покоя, размах: accel %d %d %d, gyro %d %d %d",
+                         r.hi[0] - r.lo[0], r.hi[1] - r.lo[1], r.hi[2] - r.lo[2],
+                         r.hi[3] - r.lo[3], r.hi[4] - r.lo[4], r.hi[5] - r.lo[5]);
+            }
             r.reset();
             window_start = now_ms();
         } else if (now_ms() - window_start >= CALIB_STILL_TIME_MS) {
@@ -66,6 +73,15 @@ static void wait_until_still() {
 
 // Средние значения за CALIB_SAMPLES отсчётов. false, если куб сдвинули.
 static bool measure(int32_t mean_a[3], int32_t mean_g[3]) {
+    // После записи офсетов фильтр датчика (DLPF) ещё несколько мс выдаёт старые
+    // значения: без паузы скачок выглядит как «куб сдвинули», и калибровка зацикливается.
+    vTaskDelay(pdMS_TO_TICKS(CALIB_SETTLE_MS));
+    int16_t skip_a[3], skip_g[3];
+    for (int n = 0; n < 10; n++) {
+        imu_read_raw(skip_a, skip_g);
+        esp_rom_delay_us(5000);
+    }
+
     int32_t sum[6] = {0};
     Range r;
     r.reset();
@@ -77,7 +93,13 @@ static bool measure(int32_t mean_a[3], int32_t mean_g[3]) {
         esp_rom_delay_us(5000);   // датчик выдаёт 200 Гц
     }
     vTaskDelay(1);                // даём поработать остальным задачам
-    if (!r.still()) return false;
+    if (!r.still()) {
+        ESP_LOGW(TAG, "размах: accel %d %d %d, gyro %d %d %d (порог %d / %d)",
+                 r.hi[0] - r.lo[0], r.hi[1] - r.lo[1], r.hi[2] - r.lo[2],
+                 r.hi[3] - r.lo[3], r.hi[4] - r.lo[4], r.hi[5] - r.lo[5],
+                 CALIB_STILL_ACCEL_RAW, CALIB_STILL_GYRO_RAW);
+        return false;
+    }
     for (int i = 0; i < 3; i++) {
         mean_a[i] = sum[i] / CALIB_SAMPLES;
         mean_g[i] = sum[i + 3] / CALIB_SAMPLES;

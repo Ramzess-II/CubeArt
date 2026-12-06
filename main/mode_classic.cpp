@@ -144,14 +144,3 @@ void YesNoMode::update(const Frame &f, RenderParams &out) {
         break;
     }
 }
-
-// ================================================================== Фонарик ==
-
-void FlashlightMode::update(const Frame &f, RenderParams &out) {
-    out.brightness = BRIGHT_FLASHLIGHT;
-    out.snap = true;
-    fill_all_faces(BLACK);
-    fill_face_solid(2, WHITE);
-    fill_face_solid(4, WHITE);
-    fill_face_solid(5, WHITE);
-}

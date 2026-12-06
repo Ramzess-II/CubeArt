@@ -15,6 +15,20 @@ inline float quat_dot(Quat a, Quat b) { return a.w * b.w + a.x * b.x + a.y * b.y
 
 inline Quat quat_conj(Quat q) { return {q.w, -q.x, -q.y, -q.z}; }
 
+inline Quat quat_mul(Quat a, Quat b) {
+    return {
+        a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+        a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+        a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+        a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+    };
+}
+
+inline Vec3 vec_normalized(Vec3 v) {
+    float m = sqrtf(vec_dot(v, v));
+    return m > 1e-6f ? Vec3{v.x / m, v.y / m, v.z / m} : Vec3{0, 0, 1};
+}
+
 inline void quat_normalize(Quat *q) {
     float mag = sqrtf(quat_dot(*q, *q));
     if (mag == 0) return;

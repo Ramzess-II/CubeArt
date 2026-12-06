@@ -19,6 +19,7 @@
 // ---------------------------------------------------------------- Кнопка ----
 #define BUTTON_POLL_MS          20
 #define BUTTON_DEBOUNCE_MS      50
+#define BUTTON_STUCK_MS         6000            // кнопка «нажата» дольше — линия залипла, игнорируем
 #define LONG_PRESS_MS           1500            // удержание = выключение
 #define CALIB_HOLD_MS           4000            // удержание при включении = калибровка
 
@@ -26,8 +27,8 @@
 // 0-255, линейный множитель поверх гамма-корректированного цвета
 #define BRIGHT_ACTIVE           100
 #define BRIGHT_IDLE             10
+#define BRIGHT_IDLE_AMBIENT     25              // заставки с плавными переходами: огонь, сияние, звёзды...
 #define BRIGHT_DICE             120
-#define BRIGHT_FLASHLIGHT       90
 #define BRIGHT_SERVICE          40              // калибровка / ошибки
 #define BRIGHT_RAMP_STEP        0.5f            // скорость смены яркости за кадр
 
@@ -36,21 +37,20 @@
 
 // ---------------------------------------------------------------- Тайминги ---
 #define FRAME_DELAY_MS          10
-#define MODE_INDICATOR_MS       700             // показ номера режима при переключении
 #define SETTINGS_SAVE_DELAY_MS  3000            // запись режима в NVS после последнего переключения
 
 // ------------------------------------------------------------- Гравитация ---
 #define IDLE_TIMEOUT_MS         10000
 #define IDLE_CHANGE_INTERVAL_MS (2 * 60 * 1000)
 #define MOVE_THRESHOLD          4
-#define INERTIA_FACTOR          0.08f
+#define INERTIA_FACTOR          0.06f
 #define GRAVITY_DEADZONE_DEG    40.0f
 
 // -------------------------------------------------------------- Заставки ----
 #define SCRAMBLE_SPEED_MS       400
 #define MATRIX_SPEED_MS         120
 #define SPARKLE_SPEED_MS        50
-#define BREATH_PERIOD_MS        1600            // один вдох-выдох
+#define BREATH_PERIOD_MS        4000            // один вдох-выдох
 
 // ------------------------------------------------------- Кубик / Да-Нет -----
 #define SHAKE_THRESHOLD         150             // по скорости вращения
@@ -71,4 +71,31 @@
 #define CALIB_STILL_GYRO_RAW    300             // размах гироскопа (±250°/с шкала), ~2.3°/с
 #define CALIB_STILL_ACCEL_RAW   800             // размах акселерометра (±2g шкала), ~0.05g
 #define CALIB_SAMPLES           200
+#define CALIB_SETTLE_MS         100             // пауза после записи офсетов перед замером
 #define CALIB_ITERATIONS        8
+
+// ------------------------------------------------------- Раскладка граней ---
+// 1 = внутри грани строки идут «змейкой» (0 1 2 / 5 4 3 / 6 7 8)
+#define LED_SERPENTINE          1
+// Тестовая прошивка поиска светодиодов: 1 = вместо режимов светодиоды загораются
+// по одному, отмечать их на развёртке программой tools/led_mapper.py
+#define LED_MAP_TEST            0
+#define LED_MAP_STEP_MS         1000            // пауза автоперебора
+// Тестовая прошивка заставок: 1 = куб показывает только заставки,
+// короткое нажатие кнопки — следующая (по порядку, без ожидания)
+#define SCREENSAVER_TEST        0
+
+// ------------------------------------------------------- Грани и змейка ---
+#define FACE_UP_COS             0.80f           // грань «сверху», если отклонение < ~37°
+#define FACE_STABLE_MS          300             // сколько грань должна быть сверху
+
+#define SNAKE_START_MS          450             // шаг змейки в начале
+#define SNAKE_MIN_MS            180             // самый быстрый шаг
+#define SNAKE_SPEEDUP_MS        15              // ускорение за каждую еду
+#define SNAKE_TILT              0.35f           // наклон для поворота (~20°)
+
+// ----------------------------------------------------------------- Лампа ----
+#define LAMP_LEVELS             {6, 15, 35, 70, 120, 180}   // яркость по граням
+#define LAMP_HUE_DEADBAND       0.004f          // рад/кадр: медленный дрейф гироскопа не меняет цвет
+
+#define STILL_LINACC_G          0.10f           // ниже — куб считается неподвижным

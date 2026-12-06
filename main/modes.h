@@ -2,12 +2,16 @@
 #include <stdint.h>
 #include "cube_math.h"
 #include "effects.h"
+#include "geometry.h"
+#include "settings.h"
 #include "leds.h"
 
 // Что режим получает каждый кадр
 struct Frame {
     uint32_t now_ms;
     Quat q;             // ориентация куба
+    Vec3 up;            // направление «вверх» в координатах куба
+    Vec3 lin_acc;       // линейное ускорение без гравитации, g (координаты куба)
     float motion;       // скорость поворота (условные единицы, как раньше)
     bool shake;         // куб трясут
 };
@@ -26,6 +30,8 @@ public:
     virtual Color color() const = 0;    // цвет индикатора при переключении
     virtual void enter(const Frame &f) {}
     virtual void update(const Frame &f, RenderParams &out) = 0;
+    // Короткое нажатие. true — режим обработал его сам (иначе следующий режим)
+    virtual bool on_button() { return false; }
 };
 
 // ----------------------------------------------------------------------------
@@ -42,6 +48,21 @@ private:
     uint32_t last_idle_change_ms_ = 0;
     bool idle_ = false;
     IdleEffects idle_fx_;
+};
+
+// Тестовая прошивка: заставки по кнопке, по порядку (SCREENSAVER_TEST в config.h)
+class ScreensaverTestMode : public Mode {
+public:
+    const char *name() const override { return "screensaver-test"; }
+    Color color() const override { return WHITE; }
+    void enter(const Frame &f) override;
+    void update(const Frame &f, RenderParams &out) override;
+    bool on_button() override;
+
+private:
+    IdleEffects fx_;
+    int index_ = 0;
+    bool restart_ = false;
 };
 
 // Кубик (один) и нарды (два кубика: грани 0-2 и 3-5)
@@ -79,9 +100,68 @@ private:
     bool toggle_ = false;
 };
 
-class FlashlightMode : public Mode {
+// Змейка: ползёт «под горку» по всем граням, тряска — новая игра
+class SnakeMode : public Mode {
 public:
-    const char *name() const override { return "flashlight"; }
-    Color color() const override { return WHITE; }
+    const char *name() const override { return "snake"; }
+    Color color() const override { return {0, 220, 0}; }
+    void enter(const Frame &f) override;
     void update(const Frame &f, RenderParams &out) override;
+
+private:
+    enum State { READY, PLAY, DEAD, SCORE, WAIT };
+    State state_ = READY;
+    uint32_t timer_ms_ = 0, last_step_ms_ = 0;
+    int body_[TOTAL_LEDS];
+    int len_ = 0, grow_ = 0, eaten_ = 0, food_ = -1;
+    Sticker head_;
+    IVec dir_;
+
+    void start(const Frame &f);
+    void steer(Vec3 up);
+    bool move();            // false — врезались
+    bool place_food();      // false — места нет (победа)
+    void draw(uint32_t now);
+};
+
+// Лампа: поворот вокруг вертикали — цвет, грань сверху — яркость
+class LampMode : public Mode {
+public:
+    const char *name() const override { return "lamp"; }
+    Color color() const override { return {255, 150, 60}; }
+    void enter(const Frame &f) override;
+    void update(const Frame &f, RenderParams &out) override;
+
+private:
+    LampSettings lamp_ = {380, 2};
+    float hue_ = 380;
+    Quat q_prev_ = {1, 0, 0, 0};
+    FaceTracker tracker_;
+    uint32_t level_shown_until_ms_ = 0, changed_ms_ = 0;
+    bool dirty_ = false;
+};
+
+// Уровень: шарик в самой нижней точке, пузырёк — в самой верхней
+class LevelMode : public Mode {
+public:
+    const char *name() const override { return "level"; }
+    Color color() const override { return {0, 255, 255}; }
+    void enter(const Frame &f) override;
+    void update(const Frame &f, RenderParams &out) override;
+
+private:
+    Vec3 down_ = {0, 0, -1};
+};
+
+// Жидкость: вода держит горизонт и плещется
+class LiquidMode : public Mode {
+public:
+    const char *name() const override { return "liquid"; }
+    Color color() const override { return {0, 90, 255}; }
+    void enter(const Frame &f) override;
+    void update(const Frame &f, RenderParams &out) override;
+
+private:
+    Vec3 surface_ = {0, 0, 1};  // нормаль поверхности воды
+    Vec3 vel_ = {0, 0, 0};
 };

@@ -1,16 +1,9 @@
 #include "modes.h"
 
+#include "esp_log.h"
 #include "esp_random.h"
+#include "geometry.h"
 
-// Нормали граней в системе координат платы (порядок = порядок в цепочке)
-static const Vec3 FACE_NORMALS[FACES_COUNT] = {
-    {0, 0, 1},
-    {0, 1, 0},
-    {-1, 0, 0},
-    {0, -1, 0},
-    {1, 0, 0},
-    {0, 0, -1},
-};
 
 // Мировые направления в том же порядке, что и PALETTE
 static const Vec3 WORLD_DIRS[FACES_COUNT] = {
@@ -58,11 +51,11 @@ void GravityMode::update(const Frame &f, RenderParams &out) {
     }
     idle_ = idle;
 
-    out.brightness = idle ? BRIGHT_IDLE : BRIGHT_ACTIVE;
+    out.brightness = idle ? idle_fx_.brightness() : BRIGHT_ACTIVE;
     out.ramp = true;
 
     if (idle) {
-        idle_fx_.step(f.now_ms);
+        idle_fx_.step(f.now_ms, f.up);
         return;
     }
 
@@ -76,7 +69,7 @@ void GravityMode::update(const Frame &f, RenderParams &out) {
         float weights[FACES_COUNT];
         float total = 0.0f;
         for (int w = 0; w < FACES_COUNT; w++) {
-            float d = vec_dot(FACE_NORMALS[i], local[w]);
+            float d = vec_dot(face_normal(i), local[w]);
             if (d > DEADZONE_COS)  weights[w] = 1000.0f;     // мёртвая зона: чистый цвет
             else if (d > 0.0f)     weights[w] = d * d * d * d;
             else                   weights[w] = 0.0f;
@@ -95,4 +88,29 @@ void GravityMode::update(const Frame &f, RenderParams &out) {
         }
         fill_face_solid(i, {gamma_encode(r), gamma_encode(g), gamma_encode(b)});
     }
+}
+
+// ===================================================== Тест заставок =========
+
+void ScreensaverTestMode::enter(const Frame &f) {
+    index_ = 0;
+    restart_ = true;
+}
+
+bool ScreensaverTestMode::on_button() {
+    index_ = (index_ + 1) % IDLE_EFFECT_COUNT;
+    restart_ = true;
+    return true;                 // режим не переключаем
+}
+
+void ScreensaverTestMode::update(const Frame &f, RenderParams &out) {
+    if (restart_) {
+        restart_ = false;
+        fill_all_faces(BLACK);
+        fx_.start((IdleEffect)index_, f.now_ms, true);
+        ESP_LOGI("saver", "заставка %d: %s", index_ + 1, idle_effect_name((IdleEffect)index_));
+    }
+    out.brightness = fx_.brightness();
+    out.ramp = true;
+    fx_.step(f.now_ms, f.up);
 }

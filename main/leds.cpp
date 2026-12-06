@@ -12,7 +12,7 @@ namespace {
 struct ColorF { float r, g, b; };
 
 led_strip_handle_t strip;
-ColorF current_leds[TOTAL_LEDS];
+ColorF current_leds[TOTAL_LEDS];   // в линейной яркости 0..1: так переходы плавные
 float gamma_lut[256];   // 0..255 -> 0..1 (линейная яркость)
 
 const uint8_t DICE_PATTERNS[7][LEDS_PER_FACE] = {
@@ -31,19 +31,12 @@ inline uint8_t to_u8(float v) {
     return (uint8_t)(v + 0.5f);
 }
 
-inline float channel_out(float c, float brightness) {
-    int idx = (int)(c + 0.5f);
-    if (idx < 0) idx = 0;
-    if (idx > 255) idx = 255;
-    return gamma_lut[idx] * brightness;
-}
-
 void push_to_strip(float brightness) {
     for (int i = 0; i < TOTAL_LEDS; i++) {
         led_strip_set_pixel(strip, i,
-                            to_u8(channel_out(current_leds[i].r, brightness)),
-                            to_u8(channel_out(current_leds[i].g, brightness)),
-                            to_u8(channel_out(current_leds[i].b, brightness)));
+                            to_u8(current_leds[i].r * brightness),
+                            to_u8(current_leds[i].g * brightness),
+                            to_u8(current_leds[i].b * brightness));
     }
     led_strip_refresh(strip);
 }
@@ -69,11 +62,13 @@ void leds_init() {
 }
 
 void leds_render(float brightness, bool snap) {
+    // Сглаживаем в линейной яркости (после гаммы), иначе гаснущий цвет
+    // проваливается быстрее, а загорающийся вспыхивает в конце
     float k = snap ? 1.0f : LED_SMOOTHING;
     for (int i = 0; i < TOTAL_LEDS; i++) {
-        current_leds[i].r += ((float)target_leds[i].r - current_leds[i].r) * k;
-        current_leds[i].g += ((float)target_leds[i].g - current_leds[i].g) * k;
-        current_leds[i].b += ((float)target_leds[i].b - current_leds[i].b) * k;
+        current_leds[i].r += (gamma_lut[target_leds[i].r] - current_leds[i].r) * k;
+        current_leds[i].g += (gamma_lut[target_leds[i].g] - current_leds[i].g) * k;
+        current_leds[i].b += (gamma_lut[target_leds[i].b] - current_leds[i].b) * k;
     }
     push_to_strip(brightness);
 }

@@ -9,8 +9,10 @@
 #include "button.h"
 #include "calibration.h"
 #include "config.h"
+#include "geometry.h"
 #include "imu.h"
 #include "leds.h"
+#include "led_map_test.h"
 #include "modes.h"
 #include "power.h"
 #include "settings.h"
@@ -37,12 +39,23 @@ static void show_error(ErrorCode code) {
 // После LONG_PRESS_MS грани по очереди загораются, показывая прогресс.
 static bool calibration_requested_at_boot() {
     uint32_t start = now_ms();
+    ESP_LOGI(TAG, "старт, кнопка нажата: %d", (int)button_is_pressed());
     while (button_is_pressed()) {
         uint32_t held = now_ms() - start;
         if (held >= CALIB_HOLD_MS) {
             fill_all_faces({0, 180, 255});
             leds_show_now(BRIGHT_SERVICE);
-            while (button_is_pressed()) vTaskDelay(pdMS_TO_TICKS(BUTTON_POLL_MS));
+            ESP_LOGI(TAG, "удержание %d мс — калибровка, жду отпускания кнопки", CALIB_HOLD_MS);
+            // Если кнопка «нажата» и дальше — линия залипла (например, при питании от USB):
+            // не ждём вечно и калибровку не запускаем.
+            uint32_t wait_start = now_ms();
+            while (button_is_pressed()) {
+                if (now_ms() - wait_start > BUTTON_STUCK_MS) {
+                    ESP_LOGW(TAG, "кнопка не отпускается %d мс — считаю, что линия залипла", BUTTON_STUCK_MS);
+                    return false;
+                }
+                vTaskDelay(pdMS_TO_TICKS(BUTTON_POLL_MS));
+            }
             return true;
         }
         if (held > LONG_PRESS_MS) {
@@ -56,6 +69,7 @@ static bool calibration_requested_at_boot() {
 }
 
 static void start_imu(bool force_calibration) {
+    ESP_LOGI(TAG, "инициализация IMU (калибровка по кнопке: %d)", (int)force_calibration);
     while (!imu_hw_init()) show_error(ERR_IMU_NOT_FOUND);
 
     ImuOffsets offsets;
@@ -80,15 +94,23 @@ static void task_cube(void *) {
     static DiceMode dice(false);
     static DiceMode backgammon(true);
     static YesNoMode yesno;
-    static FlashlightMode flashlight;
-    Mode *const modes[] = {&gravity, &dice, &backgammon, &yesno, &flashlight};
+    static SnakeMode snake;
+    static LampMode lamp;
+    static LevelMode level;
+    static LiquidMode liquid;
+#if SCREENSAVER_TEST
+    static ScreensaverTestMode screensaver_test;
+    Mode *const modes[] = {&screensaver_test};
+#else
+    Mode *const modes[] = {&gravity, &dice, &backgammon, &yesno, &snake,
+                           &lamp, &level, &liquid};
+#endif
     const uint8_t mode_count = sizeof(modes) / sizeof(modes[0]);
 
     uint8_t mode = 0;
     if (!settings_load_mode(&mode) || mode >= mode_count) mode = 0;
     ESP_LOGI(TAG, "старт в режиме %s", modes[mode]->name());
 
-    uint32_t indicator_until = now_ms() + MODE_INDICATOR_MS;
     bool mode_entered = false;
     bool save_pending = false;
     uint32_t last_switch_ms = 0;
@@ -102,9 +124,8 @@ static void task_cube(void *) {
         uint32_t now = now_ms();
 
         // ---- Кнопка (долгое нажатие выключает куб внутри power_poll_button)
-        if (power_poll_button() == BTN_SHORT) {
+        if (power_poll_button() == BTN_SHORT && !(mode_entered && modes[mode]->on_button())) {
             mode = (mode + 1) % mode_count;
-            indicator_until = now + MODE_INDICATOR_MS;
             mode_entered = false;
             save_pending = true;
             last_switch_ms = now;
@@ -135,22 +156,21 @@ static void task_cube(void *) {
         bool shake = motion > SHAKE_THRESHOLD || linacc_hits >= 2 * SHAKE_LINACC_HITS;
         if (shake) linacc_hits = 0;
 
-        Frame frame = {now, s.q, motion, shake};
+        Frame frame = {now, s.q, rotate_vector({0, 0, 1}, quat_conj(s.q)), s.lin_acc, motion, shake};
+        static bool up_logged = false;
+        if (!up_logged && now > 3000) {     // для проверки раскладки: какая грань сверху
+            up_logged = true;
+            ESP_LOGI(TAG, "вверх: %.2f %.2f %.2f, грань сверху: %d", frame.up.x, frame.up.y, frame.up.z,
+                     face_up(frame.up, 0.7f));
+        }
         RenderParams rp;
 
         // ---- Режим
-        if ((int32_t)(indicator_until - now) > 0) {
-            // Номер режима точками его цветом
-            draw_digit_all_faces(mode + 1, modes[mode]->color());
-            rp.brightness = BRIGHT_ACTIVE;
-            rp.snap = true;
-        } else {
-            if (!mode_entered) {
-                modes[mode]->enter(frame);
-                mode_entered = true;
-            }
-            modes[mode]->update(frame, rp);
+        if (!mode_entered) {
+            modes[mode]->enter(frame);
+            mode_entered = true;
         }
+        modes[mode]->update(frame, rp);
 
         // ---- Рендер
         if (rp.ramp) {
@@ -169,6 +189,12 @@ extern "C" void app_main(void) {
     settings_init();
     button_init();
     leds_init();
+#if LED_MAP_TEST
+    button_start_task();
+    led_map_test_start();
+    return;
+#endif
+    geometry_init();
     button_start_task();
     xTaskCreate(task_cube, "cube", 8192, NULL, 5, NULL);
 }

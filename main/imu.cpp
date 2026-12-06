@@ -81,7 +81,8 @@ bool imu_read(ImuSample *out) {
     out->q = {q.w, q.x, q.y, q.z};
     quat_normalize(&out->q);
     // В пакете DMP 1g = 8192
-    out->lin_acc_g = sqrtf((float)lin.x * lin.x + (float)lin.y * lin.y + (float)lin.z * lin.z) / 8192.0f;
+    out->lin_acc = {lin.x / 8192.0f, lin.y / 8192.0f, lin.z / 8192.0f};
+    out->lin_acc_g = sqrtf(vec_dot(out->lin_acc, out->lin_acc));
     return true;
 }
 

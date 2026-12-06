@@ -39,6 +39,26 @@ void settings_save_mode(uint8_t mode) {
     nvs_close(h);
 }
 
+static bool load_blob(const char *key, void *out, size_t size) {
+    nvs_handle_t h;
+    if (nvs_open(NS, NVS_READONLY, &h) != ESP_OK) return false;
+    size_t len = size;
+    esp_err_t err = nvs_get_blob(h, key, out, &len);
+    nvs_close(h);
+    return err == ESP_OK && len == size;
+}
+
+static void save_blob(const char *key, const void *data, size_t size) {
+    nvs_handle_t h;
+    if (nvs_open(NS, NVS_READWRITE, &h) != ESP_OK) return;
+    nvs_set_blob(h, key, data, size);
+    nvs_commit(h);
+    nvs_close(h);
+}
+
+bool settings_load_lamp(LampSettings *out) { return load_blob("lamp", out, sizeof(*out)); }
+void settings_save_lamp(const LampSettings &lamp) { save_blob("lamp", &lamp, sizeof(lamp)); }
+
 bool settings_load_imu_offsets(ImuOffsets *out) {
     nvs_handle_t h;
     if (nvs_open(NS, NVS_READONLY, &h) != ESP_OK) return false;

@@ -14,12 +14,6 @@ static const Vec3 WORLD_DIRS[FACES_COUNT] = {
 
 static const float DEADZONE_COS = cosf(GRAVITY_DEADZONE_DEG * (float)M_PI / 180.0f);
 
-static IdleEffect random_effect_except(int except) {
-    int e;
-    do { e = esp_random() % IDLE_EFFECT_COUNT; } while (e == except);
-    return (IdleEffect)e;
-}
-
 // Палитра в линейной яркости (считается один раз: на C3 нет FPU, powf дорогой)
 static float palette_linear[FACES_COUNT][3];
 static bool palette_ready = false;
@@ -33,31 +27,15 @@ void GravityMode::enter(const Frame &f) {
         }
         palette_ready = true;
     }
-    last_move_ms_ = f.now_ms;
-    idle_ = false;
+    displayed_ = f.q;          // после заставки — сразу текущая ориентация
 }
 
 void GravityMode::update(const Frame &f, RenderParams &out) {
-    if (f.motion > MOVE_THRESHOLD) last_move_ms_ = f.now_ms;
-    bool idle = (f.now_ms - last_move_ms_) > IDLE_TIMEOUT_MS;
-
-    if (idle && !idle_) {
-        IdleEffect e = random_effect_except(-1);
-        idle_fx_.start(e, f.now_ms, e != IDLE_RUBIK);  // «Рубик» перемешивает текущие цвета
-        last_idle_change_ms_ = f.now_ms;
-    } else if (idle && f.now_ms - last_idle_change_ms_ > IDLE_CHANGE_INTERVAL_MS) {
-        idle_fx_.start(random_effect_except(idle_fx_.current()), f.now_ms, true);
-        last_idle_change_ms_ = f.now_ms;
-    }
-    idle_ = idle;
-
-    out.brightness = idle ? idle_fx_.brightness() : BRIGHT_ACTIVE;
+    out.brightness = BRIGHT_ACTIVE;
     out.ramp = true;
 
-    if (idle) {
-        idle_fx_.step(f.now_ms, f.up);
-        return;
-    }
+    // Защита: если ориентация когда-то стала NaN, lerp её уже не вылечит — берём текущую
+    if (!(displayed_.w == displayed_.w) || !(displayed_.x == displayed_.x)) displayed_ = f.q;
 
     // Инерция поворота и перевод мировых осей в систему координат куба
     displayed_ = quat_lerp(displayed_, f.q, INERTIA_FACTOR);

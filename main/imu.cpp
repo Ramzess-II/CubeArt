@@ -13,6 +13,9 @@
 static const char *TAG = "imu";
 static MPU6050 mpu;
 static uint16_t packet_size = 42;
+static ImuOffsets saved_offsets = {};
+static uint8_t misaligned = 0;
+static uint32_t resets = 0;
 
 bool imu_hw_init() {
     static bool driver_installed = false;
@@ -47,6 +50,7 @@ bool imu_dmp_start(const ImuOffsets &offsets) {
         ESP_LOGE(TAG, "dmpInitialize вернул %d", rc);
         return false;
     }
+    saved_offsets = offsets;
     imu_set_offsets(offsets);
     mpu.setDMPEnabled(true);
     packet_size = mpu.dmpGetFIFOPacketSize();
@@ -60,9 +64,22 @@ bool imu_read(ImuSample *out) {
     uint16_t count = mpu.getFIFOCount();
     if (count < packet_size) return false;
     if (count >= 1024) {           // переполнение — данные битые
+        ESP_LOGW(TAG, "FIFO переполнен, сброс");
         mpu.resetFIFO();
+        resets++;
         return false;
     }
+    // Не целое число пакетов: DMP как раз дописывает пакет. Ждём пару кадров;
+    // если не выровнялось — поток сдвинут, и дальше читался бы мусор: сброс.
+    if (count % packet_size) {
+        if (++misaligned < 3) return false;
+        ESP_LOGW(TAG, "FIFO не выровнен (%d байт), сброс", count);
+        mpu.resetFIFO();
+        misaligned = 0;
+        resets++;
+        return false;
+    }
+    misaligned = 0;
     while (count >= packet_size) {  // берём самый свежий пакет
         mpu.getFIFOBytes(fifo, packet_size);
         count -= packet_size;
@@ -70,7 +87,14 @@ bool imu_read(ImuSample *out) {
 
     Quaternion q;
     mpu.dmpGetQuaternion(&q, fifo);
-    if (q.w == 0 && q.x == 0) return false;
+    // Кватернион DMP единичный. Если «длина» далека от 1 — пакет битый (сдвиг потока)
+    float n2 = q.w * q.w + q.x * q.x + q.y * q.y + q.z * q.z;
+    if (n2 < 0.8f || n2 > 1.2f) {
+        ESP_LOGW(TAG, "битый пакет (|q|² = %.2f), сброс FIFO", n2);
+        mpu.resetFIFO();
+        resets++;
+        return false;
+    }
 
     VectorInt16 accel, lin;
     VectorFloat gravity;
@@ -85,6 +109,14 @@ bool imu_read(ImuSample *out) {
     out->lin_acc_g = sqrtf(vec_dot(out->lin_acc, out->lin_acc));
     return true;
 }
+
+bool imu_recover() {
+    ESP_LOGW(TAG, "датчик молчит — перезапуск DMP");
+    if (!imu_hw_init()) return false;
+    return imu_dmp_start(saved_offsets);
+}
+
+uint32_t imu_reset_count() { return resets; }
 
 void imu_prepare_raw() {
     mpu.setDMPEnabled(false);

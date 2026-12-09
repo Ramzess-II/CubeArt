@@ -42,7 +42,11 @@
 // ------------------------------------------------------------- Гравитация ---
 #define IDLE_TIMEOUT_MS         10000
 #define IDLE_CHANGE_INTERVAL_MS (2 * 60 * 1000)
-#define MOVE_THRESHOLD          4
+#define MOVE_THRESHOLD          4               // скорость поворота «двигают» (несколько кадров подряд)
+#define IDLE_TILT_COS           0.9986f         // наклон больше ~3° от положения покоя — куб тронули
+#define IDLE_LINACC_G           0.15f           // толчок, g (несколько кадров подряд)
+#define IDLE_MOVE_FRAMES        3               // сколько кадров подряд, чтобы не будили одиночные выбросы
+#define IMU_SILENCE_MS          1000            // датчик молчит дольше — перезапуск DMP
 #define INERTIA_FACTOR          0.06f
 #define GRAVITY_DEADZONE_DEG    40.0f
 

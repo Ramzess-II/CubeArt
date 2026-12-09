@@ -141,7 +141,7 @@ int8_t I2Cdev::readBytes(uint8_t devAddr, uint8_t regAddr, uint8_t length, uint8
 	ESP_ERROR_CHECK(i2c_master_read_byte(cmd, data+length-1, I2C_MASTER_NACK));
 
 	ESP_ERROR_CHECK(i2c_master_stop(cmd));
-	esp_err_t rc = i2c_master_cmd_begin(I2C_NUM, cmd, 1000/portTICK_PERIOD_MS);
+	esp_err_t rc = i2c_master_cmd_begin(I2C_NUM, cmd, pdMS_TO_TICKS(50));   // было 1 с: зависшая шина замораживала кадр
 	i2c_cmd_link_delete(cmd);
 	if (rc != ESP_OK) {
 		ESP_LOGE("I2Cdev", "read 0x%02x/0x%02x failed: %s", devAddr, regAddr, esp_err_to_name(rc));
@@ -166,7 +166,7 @@ bool I2Cdev::SelectRegister(uint8_t dev, uint8_t reg){
 	ESP_ERROR_CHECK(i2c_master_write_byte(cmd, (dev << 1) | I2C_MASTER_WRITE, 1));
 	ESP_ERROR_CHECK(i2c_master_write_byte(cmd, reg, 1));
 	ESP_ERROR_CHECK(i2c_master_stop(cmd));
-	esp_err_t rc = i2c_master_cmd_begin(I2C_NUM, cmd, 1000/portTICK_PERIOD_MS);
+	esp_err_t rc = i2c_master_cmd_begin(I2C_NUM, cmd, pdMS_TO_TICKS(50));   // было 1 с: зависшая шина замораживала кадр
 	i2c_cmd_link_delete(cmd);
 	return rc == ESP_OK;
 }
@@ -229,9 +229,13 @@ bool I2Cdev::writeByte(uint8_t devAddr, uint8_t regAddr, uint8_t data) {
 	ESP_ERROR_CHECK(i2c_master_write_byte(cmd, regAddr, 1));
 	ESP_ERROR_CHECK(i2c_master_write_byte(cmd, data, 1));
 	ESP_ERROR_CHECK(i2c_master_stop(cmd));
-	ESP_ERROR_CHECK(i2c_master_cmd_begin(I2C_NUM, cmd, 1000/portTICK_PERIOD_MS));
+	// сбой шины — не повод перезагружать куб: возвращаем ошибку
+	esp_err_t rc = i2c_master_cmd_begin(I2C_NUM, cmd, pdMS_TO_TICKS(50));   // было 1 с: зависшая шина замораживала кадр
 	i2c_cmd_link_delete(cmd);
-
+	if (rc != ESP_OK) {
+		ESP_LOGE("I2Cdev", "write 0x%02x/0x%02x failed: %s", devAddr, regAddr, esp_err_to_name(rc));
+		return false;
+	}
 	return true;
 }
 
@@ -252,8 +256,13 @@ bool I2Cdev::writeBytes(uint8_t devAddr, uint8_t regAddr, uint8_t length, uint8_
 	ESP_ERROR_CHECK(i2c_master_write(cmd, data, length-1, 0));
 	ESP_ERROR_CHECK(i2c_master_write_byte(cmd, data[length-1], 1));
 	ESP_ERROR_CHECK(i2c_master_stop(cmd));
-	ESP_ERROR_CHECK(i2c_master_cmd_begin(I2C_NUM, cmd, 1000/portTICK_PERIOD_MS));
+	// сбой шины — не повод перезагружать куб: возвращаем ошибку
+	esp_err_t rc = i2c_master_cmd_begin(I2C_NUM, cmd, pdMS_TO_TICKS(50));   // было 1 с: зависшая шина замораживала кадр
 	i2c_cmd_link_delete(cmd);
+	if (rc != ESP_OK) {
+		ESP_LOGE("I2Cdev", "write 0x%02x/0x%02x failed: %s", devAddr, regAddr, esp_err_to_name(rc));
+		return false;
+	}
 	return true;
 }
 

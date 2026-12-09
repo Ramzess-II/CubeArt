@@ -15,6 +15,10 @@ bool imu_hw_init();
 bool imu_dmp_start(const ImuOffsets &offsets);
 // true, если пришёл новый пакет
 bool imu_read(ImuSample *out);
+// Перезапуск датчика и DMP с теми же офсетами (если пакеты перестали приходить)
+bool imu_recover();
+// Сколько раз пришлось сбрасывать FIFO (битые данные) — для диагностики
+uint32_t imu_reset_count();
 
 // --- Для калибровки (DMP выключен) ---
 void imu_prepare_raw();                     // ±250°/с, ±2g, ФНЧ 42 Гц

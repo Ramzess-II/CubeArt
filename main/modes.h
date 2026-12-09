@@ -32,6 +32,8 @@ public:
     virtual void update(const Frame &f, RenderParams &out) = 0;
     // Короткое нажатие. true — режим обработал его сам (иначе следующий режим)
     virtual bool on_button() { return false; }
+    // Можно ли в этом режиме уходить в заставку, если куб не трогают (игры — нет)
+    virtual bool idle_allowed() const { return false; }
 };
 
 // ----------------------------------------------------------------------------
@@ -41,13 +43,10 @@ public:
     Color color() const override { return {0, 255, 151}; }
     void enter(const Frame &f) override;
     void update(const Frame &f, RenderParams &out) override;
+    bool idle_allowed() const override { return true; }
 
 private:
     Quat displayed_ = {1, 0, 0, 0};
-    uint32_t last_move_ms_ = 0;
-    uint32_t last_idle_change_ms_ = 0;
-    bool idle_ = false;
-    IdleEffects idle_fx_;
 };
 
 // Тестовая прошивка: заставки по кнопке, по порядку (SCREENSAVER_TEST в config.h)
@@ -148,6 +147,7 @@ public:
     Color color() const override { return {0, 255, 255}; }
     void enter(const Frame &f) override;
     void update(const Frame &f, RenderParams &out) override;
+    bool idle_allowed() const override { return true; }
 
 private:
     Vec3 down_ = {0, 0, -1};
@@ -160,6 +160,7 @@ public:
     Color color() const override { return {0, 90, 255}; }
     void enter(const Frame &f) override;
     void update(const Frame &f, RenderParams &out) override;
+    bool idle_allowed() const override { return true; }
 
 private:
     Vec3 surface_ = {0, 0, 1};  // нормаль поверхности воды (маятник)
